@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Space Slingshot - Космическая Битва</title>
+    <!-- Подключаем физический движок Matter.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;900&display=swap');
+
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: radial-gradient(circle at center, #1b2735 0%, #090a0f 100%);
+            font-family: 'Orbitron', sans-serif;
+            color: white;
+            user-select: none;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        /* Звезды на фоне (CSS анимация) */
+        .star {
+            position: absolute;
+            background: white;
+            border-radius: 50%;
+            opacity: 0.8;
+            animation: twinkle 2s infinite ease-in-out;
+        }
+
+        @keyframes twinkle {
+            0%, 100% { opacity: 0.3; transform: scale(0.8); }
+            50% { opacity: 1; transform: scale(1.2); }
+        }
+
+        /* Интерфейс */
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        .hud-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 15px 25px;
+            border-radius: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            backdrop-filter: blur(5px);
+        }
+
+        h1 { margin: 0; font-size: 24px; color: #00d2ff; text-shadow: 0 0 10px #00d2ff; }
+        p { margin: 5px 0 0; font-size: 14px; color: #aaa; }
+
+        #score-display {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            font-size: 30px;
+            font-weight: bold;
+            color: #ffeb3b;
+        }
+
+        #message-overlay {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            background: rgba(0, 0, 0, 0.85);
+            padding: 40px;
+            border-radius: 20px;
+            border: 2px solid #ff4757;
+            display: none; /* Скрыто по умолчанию */
+            pointer-events: auto;
+            box-shadow: 0 0 30px rgba(255, 71, 87, 0.4);
+        }
+
+        #message-title {
+            font-size: 40px;
+            margin-bottom: 20px;
+            color: #ff4757;
+        }
+
+        button {
+            background: linear-gradient(45deg, #00d2ff, #3a7bd5);
+            border: none;
+            padding: 15px 40px;
+            color: white;
+            font-size: 18px;
+            font-family: 'Orbitron', sans-serif;
+            border-radius: 30px;
+            cursor: pointer;
+            box-shadow: 0 5px 15px rgba(0, 210, 255, 0.4);
+            transition: transform 0.2s;
+        }
+
+        button:hover {
+            transform: scale(1.05);
+        }
+
+        /* Линия прицеливания (рисуется через canvas, но стилизуем контейнер) */
+        canvas {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <!-- Сюда Matter.js вставит свой канвас -->
+
+        <div id="ui-layer">
+            <div class="hud-panel">
+                <h1>SPACE SLINGSHOT</h1>
+                <p>Тяни красную планету и стреляй!</p>
+            </div>
+            <div id="score-display">Врагов: <span id="enemies-count">0</span></div>
+
+            <div id="message-overlay">
+                <h2 id="message-title">ПОБЕДА!</h2>
+                <button onclick="resetLevel()">Играть снова</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- НАСТРОЙКА MATTER.JS ---
+        const Engine = Matter.Engine,
+              Render = Matter.Render,
+              Runner = Matter.Runner,
+              Bodies = Matter.Bodies,
+              Composite = Matter.Composite,
+              Composites = Matter.Composites,
+              Constraint = Matter.Constraint,
+              Mouse = Matter.Mouse,
+              MouseConstraint = Matter.MouseConstraint,
+              Events = Matter.Events,
+              Vector = Matter.Vector,
+              Body = Matter.Body;
+
+        // Создаем движок
+        const engine = Engine.create();
+        const world = engine.world;
+
+        // Создаем рендерер
+        const container = document.getElementById('game-container');
+        const render = Render.create({
+            element: container,
+            engine: engine,
+            options: {
+                width: window.innerWidth,
+                height: window.innerHeight,
+                wireframes: false, // Отключаем каркасный режим для цветов
+                background: 'transparent' // Прозрачный фон, чтобы видеть CSS звезды
+            }
+        });
+
+        // --- ГЕНЕРАЦИЯ ФОНА (ЗВЕЗДЫ) ---
+        function createStars() {
+            for(let i=0; i<100; i++) {
+                const star = document.createElement('div');
+                star.className = 'star';
+                star.style.left = Math.random() * 100 + 'vw';
+                star.style.top = Math.random() * 100 + 'vh';
+                star.style.width = Math.random() * 3 + 'px';
+                star.style.height = star.style.width;
+                star.style.animationDelay = Math.random() * 2 + 's';
+                document.body.appendChild(star);
+            }
+        }
+        createStars();
+
+        // --- ИГРОВЫЕ ОБЪЕКТЫ ---
+        let bird;
+        let slingshot;
+        let enemies = [];
+        let isFired = false;
+
+        // Границы мира (пол и стены)
+        const ground = Bodies.rectangle(window.innerWidth / 2, window.innerHeight, window.innerWidth, 60, {
+            isStatic: true,
+            render: { fillStyle: '#2f3542' }
+        });
+        const leftWall = Bodies.rectangle(0, window.innerHeight/2, 60, window.innerHeight, { isStatic: true, render: { visible: false } });
+        const rightWall = Bodies.rectangle(window.innerWidth, window.innerHeight/2, 60, window.innerHeight, { isStatic: true, render: { visible: false } });
+
+        Composite.add(world, [ground, leftWall, rightWall]);
+
+        // Функция создания уровня
+        function createLevel() {
+            Composite.clear(world, false, true); // Очищаем мир, оставляя статику (стены)
+            Composite.add(world, [ground, leftWall, rightWall]); // Возвращаем стены
+
+            enemies = [];
+            isFired = false;
+            document.getElementById('message-overlay').style.display = 'none';
+
+            // 1. Создаем "Птицу" (Красная планета)
+            const birdX = 200;
+            const birdY = window.innerHeight - 200;
+            bird = Bodies.circle(birdX, birdY, 20, {
+                density: 0.004,
+                restitution: 0.6, // Прыгучесть
+                render: {
+                    fillStyle: '#ff4757',
+                    strokeStyle: '#fff',
+                    lineWidth: 3
+                }
+            });
+            Composite.add(world, bird);
+
+            // 2. Создаем рогатку (Constraint)
+            slingshot = Constraint.create({
+                pointA: { x: birdX, y: birdY },
+                bodyB: bird,
+                stiffness: 0.05,
+                damping: 0.01,
+                length: 1,
+                render: {
+                    visible: true,
+                    lineWidth: 5,
+                    strokeStyle: '#a4b0be'
+                }
+            });
+            Composite.add(world, slingshot);
+
+            // 3. Создаем врагов и постройки (Пирамида)
+            const stackX = window.innerWidth - 300;
+            const stackY = window.innerHeight - 50; // От пола
+
+            // Пирамида из ящиков
+            const pyramid = Composites.pyramid(stackX - 150, window.innerHeight - 400, 9, 6, 0, 0, function(x, y) {
+                // Случайно выбираем: враг или блок
+                if (Math.random() > 0.7) {
+                    // Враг (Зеленый круг)
+                    const enemy = Bodies.circle(x, y, 20, {
+                        render: { fillStyle: '#2ed573' },
+                        label: 'enemy' // Метка для проверки победы
+                    });
+                    enemies.push(enemy);
+                    return enemy;
+                } else {
+                    // Блок (Серый квадрат)
+                    return Bodies.rectangle(x, y, 40, 40, {
+                        render: { fillStyle: '#57606f' }
+                    });
+                }
+            });
+            Composite.add(world, pyramid);
+
+            // Обновляем счетчик врагов
+            updateEnemyCount();
+        }
+
+        function updateEnemyCount() {
+            document.getElementById('enemies-count').innerText = enemies.length;
+            if (enemies.length === 0 && isFired) {
+                setTimeout(() => showMessage("ПОБЕДА!", "#2ed573"), 1000);
+            }
+        }
+
+        function showMessage(text, color) {
+            const overlay = document.getElementById('message-overlay');
+            const title = document.getElementById('message-title');
+            title.innerText = text;
+            title.style.color = color;
+            overlay.style.display = 'block';
+        }
+
+        // --- УПРАВЛЕНИЕ МЫШЬЮ ---
+        const mouse = Mouse.create(render.canvas);
+        const mouseConstraint = MouseConstraint.create(engine, {
+            mouse: mouse,
+            constraint: {
+                stiffness: 0.2,
+                render: { visible: false }
+            }
+        });
+        Composite.add(world, mouseConstraint);
+        render.mouse = mouse;
+
+        // Логика выстрела
+        Events.on(mouseConstraint, 'enddrag', function(e) {
+            if (e.body === bird) {
+                isFired = true;
+                // Отцепляем птицу от рогатки через небольшое время, чтобы она вылетела
+                setTimeout(() => {
+                    Composite.remove(world, slingshot);
+                }, 20);
+            }
+        });
+
+        // Проверка столкновений и удаление врагов
+        Events.on(engine, 'collisionStart', function(event) {
+            const pairs = event.pairs;
+
+            pairs.forEach(pair => {
+                const bodyA = pair.bodyA;
+                const bodyB = pair.bodyB;
+
+                // Проверяем, ударилась ли птица или блок об врага с большой силой
+                checkEnemyHit(bodyA, bodyB);
+                checkEnemyHit(bodyB, bodyA);
+            });
+        });
+
+        function checkEnemyHit(body1, body2) {
+            if (body1.label === 'enemy') {
+                // Если скорость удара высокая, враг уничтожается
+                const speed = body1.speed;
+                // Или если враг упал очень низко (за пределы экрана, но физика может глючить, лучше по скорости)
+                if (speed > 8 || body1.position.y > window.innerHeight + 50) {
+                    removeEnemy(body1);
+                }
+            }
+            if (body2.label === 'enemy') {
+                 const speed = body2.speed;
+                 if (speed > 8 || body2.position.y > window.innerHeight + 50) {
+                    removeEnemy(body2);
+                }
+            }
+        }
+
+        function removeEnemy(enemyBody) {
+            if (enemies.includes(enemyBody)) {
+                Composite.remove(world, enemyBody);
+                enemies = enemies.filter(e => e !== enemyBody);
+                updateEnemyCount();
+
+                // Эффект взрыва (просто меняем цвет на мгновение перед удалением в реальном движке, тут просто удаляем)
+            }
+        }
+
+        // Запуск
+        Render.run(render);
+        const runner = Runner.create();
+        Runner.run(runner, engine);
+
+        // Инициализация первого уровня
+        createLevel();
+
+        // Функция перезапуска для кнопки
+        window.resetLevel = function() {
+            createLevel();
+        };
+
+        // Адаптив при ресайзе окна
+        window.addEventListener('resize', () => {
+            render.canvas.width = window.innerWidth;
+            render.canvas.height = window.innerHeight;
+            // При ресайзе лучше перезапустить уровень, чтобы координаты не сбились
+            // createLevel();
+        });
+
+    </script>
+</body>
+</html>
